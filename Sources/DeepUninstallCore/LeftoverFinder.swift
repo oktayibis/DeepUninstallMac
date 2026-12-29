@@ -8,8 +8,7 @@ public enum LeftoverFinder {
         locations: [SearchLocation] = SearchLocations.standard(),
         computeSizes: Bool = true
     ) -> [LeftoverItem] {
-        let identity = AppIdentity(app: app)
-        let others = OwnershipIndex(apps: installedApps, excluding: app)
+        let classifier = ItemClassifier(app: app, installedApps: installedApps)
         let appPath = app.url.standardizedFileURL.path
         let fm = FileManager.default
 
@@ -19,13 +18,15 @@ public enum LeftoverFinder {
             requiresAdmin: Remover.requiresAdmin(app.url)
         )
 
-        func add(_ url: URL, _ location: SearchLocation, _ match: (Confidence, MatchKind)) {
+        func add(_ url: URL, _ location: SearchLocation, _ match: Classification) {
             let path = url.standardizedFileURL.path
             guard path != appPath, !path.hasPrefix(appPath + "/") else { return }
-            if let existing = found[path], existing.confidence >= match.0 { return }
+            if let existing = found[path], existing.confidence >= match.confidence { return }
             found[path] = LeftoverItem(
-                url: url, category: location.category, confidence: match.0, matchKind: match.1,
-                requiresAdmin: Remover.requiresAdmin(url)
+                url: url,
+                category: match.kind == .sharedComponent ? .sharedComponents : location.category,
+                confidence: match.confidence, matchKind: match.kind,
+                requiresAdmin: Remover.requiresAdmin(url), risk: match.risk, detail: match.detail
             )
         }
 
@@ -34,17 +35,24 @@ public enum LeftoverFinder {
             for entry in entries {
                 let name = entry.lastPathComponent
                 if name.hasPrefix(".") { continue }
-                if let match = Matcher.match(name, identity: identity, others: others, crashReports: location.isCrashReports) {
+                if let match = classifier.classify(name, crashReports: location.isCrashReports) {
                     add(entry, location, match)
                 } else if location.descendIntoVendorFolders,
-                          let vendor = identity.vendor,
-                          Matcher.normalize(name) == vendor,
+                          classifier.shouldDescend(into: name),
                           entry.isDirectoryURL,
                           let children = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil) {
                     // Application Support/Google/Chrome
                     for child in children where !child.lastPathComponent.hasPrefix(".") {
-                        if let match = Matcher.match(child.lastPathComponent, identity: identity, others: others) {
+                        if let match = classifier.classify(child.lastPathComponent, inVendorFolder: true) {
                             add(child, location, match)
+                        } else if child.lastPathComponent == "Uninstall", child.isDirectoryURL,
+                                  let entries = try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: nil) {
+                            // Application Support/Adobe/Uninstall/PHSP_27_2_32.app
+                            for entry in entries {
+                                if let match = classifier.classify(entry.lastPathComponent, inVendorFolder: true) {
+                                    add(entry, location, match)
+                                }
+                            }
                         }
                     }
                 }

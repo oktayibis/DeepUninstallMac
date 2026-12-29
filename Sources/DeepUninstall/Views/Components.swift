@@ -16,6 +16,8 @@ extension LeftoverCategory {
         case .launchItems: String(localized: "Launch Agents & Daemons")
         case .extensions: String(localized: "Plug-ins & Extensions")
         case .receipts: String(localized: "Installer Receipts")
+        case .sharedComponents: String(localized: "Shared Components")
+        case .userData: String(localized: "Your Files")
         case .other: String(localized: "Other")
         }
     }
@@ -33,6 +35,8 @@ extension LeftoverCategory {
         case .launchItems: "gearshape.2"
         case .extensions: "puzzlepiece.extension"
         case .receipts: "doc.badge.gearshape"
+        case .sharedComponents: "square.stack.3d.up"
+        case .userData: "person.crop.square"
         case .other: "ellipsis.circle"
         }
     }
@@ -56,12 +60,14 @@ struct LeftoverRow: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            if item.confidence == .low {
-                Text("Uncertain")
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.orange.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.orange)
+            if item.risk == .sharedComponent {
+                RowBadge(text: "Shared", color: .blue)
+                    .help(Text("Another installed app or version may still use this."))
+            } else if item.risk == .possibleUserData {
+                RowBadge(text: "Your files?", color: .red)
+                    .help(Text("May contain your own documents."))
+            } else if item.confidence == .low {
+                RowBadge(text: "Uncertain", color: .orange)
                     .help(Text("Weak match by name. Review before removing."))
             }
             if item.requiresAdmin {
@@ -81,6 +87,7 @@ struct LeftoverRow: View {
             .help(Text("Show in Finder"))
         }
         .contentShape(Rectangle())
+        .help(Text(item.reason))
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             Button("Copy Path") {
@@ -88,6 +95,19 @@ struct LeftoverRow: View {
                 NSPasteboard.general.setString(item.url.path, forType: .string)
             }
         }
+    }
+}
+
+private struct RowBadge: View {
+    let text: LocalizedStringKey
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.18), in: Capsule())
+            .foregroundStyle(color)
     }
 }
 

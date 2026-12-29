@@ -75,6 +75,13 @@ public enum Matcher {
         return s
     }
 
+    /// True if the entry carries the bundle ID or the name of another installed app.
+    static func isOwnedByOther(_ filename: String, others: OwnershipIndex) -> Bool {
+        var s = stem(filename.lowercased())
+        if s.hasPrefix("group.") { s.removeFirst("group.".count) }
+        return others.bundleIDs.contains { s == $0 || s.hasPrefix($0 + ".") } || others.names.contains(normalize(s))
+    }
+
     /// Decides whether a directory entry belongs to the app.
     public static func match(
         _ filename: String,
