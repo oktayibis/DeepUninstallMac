@@ -43,18 +43,18 @@ final class CleanupModel {
         Dictionary(grouping: items, by: \.group).sorted { $0.key < $1.key }
     }
 
-    func scan(includePersonalFolders: Bool, exclusions: Exclusions) async {
+    func scan(_ groups: [CleanupGroup], includePersonalFolders: Bool, exclusions: Exclusions) async {
         guard !isScanning else { return }
         items = []
         selected = []
         hasScanned = true
-        pending = Set(CleanupGroup.allCases)
+        pending = Set(groups)
         let running = NSWorkspace.shared.runningApplications.map { RunningApp(bundleID: $0.bundleIdentifier, name: $0.localizedName) }
         let scanner = CleanupScanner(running: running, includePersonalFolders: includePersonalFolders)
 
         // Quick groups show up while the big ones are still being measured.
         await withTaskGroup(of: (CleanupGroup, [CleanupItem]).self) { tasks in
-            for group in CleanupGroup.allCases {
+            for group in groups {
                 tasks.addTask(priority: .utility) {
                     await Task.detached(priority: .utility) { (group, scanner.scan(group)) }.value
                 }

@@ -14,5 +14,6 @@ let package = Package(
         // SwiftUI front-end.
         .executableTarget(name: "DeepUninstall", dependencies: ["DeepUninstallCore"]),
         .testTarget(name: "DeepUninstallCoreTests", dependencies: ["DeepUninstallCore"]),
+        .testTarget(name: "DeepUninstallTests", dependencies: ["DeepUninstall"]),
     ]
 )

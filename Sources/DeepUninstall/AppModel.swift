@@ -33,6 +33,7 @@ final class AppModel {
     var selection: SidebarItem? = .cleanup
     let cleanup = CleanupModel()
     let exclusions = Exclusions()
+    let management = AppManagement()
     var hasFullDiskAccess = PermissionChecker.hasFullDiskAccess()
     var showOnboarding = false
     private var droppedIDs = Set<String>()

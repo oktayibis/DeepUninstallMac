@@ -3,8 +3,14 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var model: AppModel
+    @Bindable private var management: AppManagement
     @State private var isDropTargeted = false
     @AppStorage("onboardingDismissed") private var onboardingDismissed = false
+
+    init(model: AppModel) {
+        self.model = model
+        management = model.management
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -29,6 +35,12 @@ struct ContentView: View {
         .sheet(isPresented: $model.showOnboarding) {
             OnboardingView(model: model) { onboardingDismissed = true }
         }
+        .sheet(item: $management.feedback) { topic in
+            FeedbackView(management: management, draft: FeedbackDraft(topic: topic))
+        }
+        .sheet(isPresented: Binding(get: { !management.news.isEmpty && !model.showOnboarding }, set: { if !$0 { management.news = [] } })) {
+            WhatsNewView(releases: management.news) { management.news = [] }
+        }
     }
 
     @ViewBuilder private var detail: some View {
@@ -44,7 +56,7 @@ struct ContentView: View {
         case .orphans:
             OrphansView(model: model)
         case .maintenance:
-            MaintenanceView()
+            MaintenanceView(management: model.management)
         }
     }
 }
@@ -59,10 +71,14 @@ struct SidebarView: View {
             Section {
                 Label("Clean Up", systemImage: "sparkles")
                     .tag(SidebarItem.cleanup)
-                Label("Orphaned Files", systemImage: "questionmark.folder")
-                    .tag(SidebarItem.orphans)
-                Label("Maintenance", systemImage: "wrench.and.screwdriver")
-                    .tag(SidebarItem.maintenance)
+                if model.management.isOn(Feature.orphans) {
+                    Label("Orphaned Files", systemImage: "questionmark.folder")
+                        .tag(SidebarItem.orphans)
+                }
+                if model.management.isOn(Feature.maintenance) {
+                    Label("Maintenance", systemImage: "wrench.and.screwdriver")
+                        .tag(SidebarItem.maintenance)
+                }
             }
             Section {
                 ForEach(model.filteredApps) { app in
@@ -78,7 +94,10 @@ struct SidebarView: View {
             if model.isLoadingApps && model.apps.isEmpty { ProgressView() }
         }
         .safeAreaInset(edge: .bottom) {
-            if !model.hasFullDiskAccess { PermissionBanner(model: model) }
+            VStack(spacing: 0) {
+                if let version = model.management.offeredVersion { UpdateBanner(management: model.management, version: version) }
+                if !model.hasFullDiskAccess { PermissionBanner(model: model) }
+            }
         }
         .toolbar {
             ToolbarItemGroup {
@@ -96,6 +115,15 @@ struct SidebarView: View {
                     Label("Reload", systemImage: "arrow.clockwise")
                 }
                 .help(Text("Reload applications"))
+
+                if model.management.canGiveFeedback {
+                    Button {
+                        model.management.feedback = .problem
+                    } label: {
+                        Label("Send Feedback", systemImage: "bubble.left")
+                    }
+                    .help(Text("Send Feedback"))
+                }
             }
         }
     }
