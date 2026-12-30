@@ -8,58 +8,8 @@ public enum LeftoverFinder {
         locations: [SearchLocation] = SearchLocations.standard(),
         computeSizes: Bool = true
     ) -> [LeftoverItem] {
-        let classifier = ItemClassifier(app: app, installedApps: installedApps)
-        let appPath = app.url.standardizedFileURL.path
-        let fm = FileManager.default
-
-        var found: [String: LeftoverItem] = [:]
-        found[appPath] = LeftoverItem(
-            url: app.url, category: .application, confidence: .high, matchKind: .appBundle,
-            requiresAdmin: Remover.requiresAdmin(app.url)
-        )
-
-        func add(_ url: URL, _ location: SearchLocation, _ match: Classification) {
-            let path = url.standardizedFileURL.path
-            guard path != appPath, !path.hasPrefix(appPath + "/") else { return }
-            if let existing = found[path], existing.confidence >= match.confidence { return }
-            found[path] = LeftoverItem(
-                url: url,
-                category: match.kind == .sharedComponent ? .sharedComponents : location.category,
-                confidence: match.confidence, matchKind: match.kind,
-                requiresAdmin: Remover.requiresAdmin(url), risk: match.risk, detail: match.detail
-            )
-        }
-
-        for location in locations {
-            guard let entries = try? fm.contentsOfDirectory(at: location.url, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
-            for entry in entries {
-                let name = entry.lastPathComponent
-                if name.hasPrefix(".") { continue }
-                if let match = classifier.classify(name, crashReports: location.isCrashReports) {
-                    add(entry, location, match)
-                } else if location.descendIntoVendorFolders,
-                          classifier.shouldDescend(into: name),
-                          entry.isDirectoryURL,
-                          let children = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil) {
-                    // Application Support/Google/Chrome
-                    for child in children where !child.lastPathComponent.hasPrefix(".") {
-                        if let match = classifier.classify(child.lastPathComponent, inVendorFolder: true) {
-                            add(child, location, match)
-                        } else if child.lastPathComponent == "Uninstall", child.isDirectoryURL,
-                                  let entries = try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: nil) {
-                            // Application Support/Adobe/Uninstall/PHSP_27_2_32.app
-                            for entry in entries {
-                                if let match = classifier.classify(entry.lastPathComponent, inVendorFolder: true) {
-                                    add(entry, location, match)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        var items = removeNested(Array(found.values))
+        var scan = LeftoverScan(app: app, installedApps: installedApps, locations: locations)
+        var items = removeNested(scan.run())
         if computeSizes {
             items = Parallel.map(items) { item in
                 var copy = item
@@ -69,6 +19,22 @@ public enum LeftoverFinder {
         }
         return items.sorted {
             $0.category != $1.category ? $0.category < $1.category : $0.url.path < $1.url.path
+        }
+    }
+
+    /// Scans again after an uninstall. Returns what is still (or again) there, without the items the
+    /// user was shown and chose to keep and without the ones already reported as failed.
+    public static func remaining(
+        for app: AppInfo, installedApps: [AppInfo], offered: [LeftoverItem], requested: [LeftoverItem],
+        result: RemovalResult, locations: [SearchLocation] = SearchLocations.standard()
+    ) -> [LeftoverItem] {
+        let requestedPaths = Set(requested.map(\.url.path))
+        var ignored = Set(offered.map(\.url.path)).subtracting(requestedPaths)
+        ignored.formUnion(result.failures.map(\.url.path))
+        return find(for: app, installedApps: installedApps, locations: locations).filter { item in
+            !ignored.contains(item.url.path)
+                && (requestedPaths.contains(item.url.path) || item.selectedByDefault)
+                && (try? item.url.checkResourceIsReachable()) == true
         }
     }
 
@@ -94,15 +60,32 @@ public enum OrphanFinder {
         isRegisteredBundleID: @Sendable (String) -> Bool = { _ in false },
         computeSizes: Bool = true
     ) -> [OrphanGroup] {
-        let installed = installedApps.compactMap { $0.bundleID?.lowercased() }
-        let vendors = Set(installed.compactMap(vendorPrefix))
+        let bundleIDs = installedApps.compactMap { $0.bundleID?.lowercased() }
+        let vendors = Set(bundleIDs.compactMap(vendorPrefix))
+        // Helpers and shared containers of installed apps are not orphans either.
+        let installed = Set(bundleIDs)
+            .union(installedApps.flatMap(\.relatedBundleIDs).map { $0.lowercased() })
+            .union(installedApps.flatMap(\.appGroups).map { group in
+                let lower = group.lowercased()
+                return lower.hasPrefix("group.") ? String(lower.dropFirst("group.".count)) : lower
+            })
         let fm = FileManager.default
         var groups: [String: [LeftoverItem]] = [:]
         var registeredCache: [String: Bool] = [:]
 
-        for location in locations where location.category != .receipts {
+        for location in locations where location.style == .standard || location.style == .crashReports {
             guard let entries = try? fm.contentsOfDirectory(at: location.url, includingPropertiesForKeys: nil) else { continue }
             for entry in entries {
+                if location.category == .launchItems, entry.pathExtension == "plist",
+                   !entry.lastPathComponent.lowercased().hasPrefix("com.apple."),
+                   let job = LaunchJob(plist: entry), job.isDangling() {
+                    let key = job.label ?? entry.deletingPathExtension().lastPathComponent
+                    groups[key.lowercased(), default: []].append(LeftoverItem(
+                        url: entry, category: .launchItems, confidence: .medium, matchKind: .danglingJob,
+                        requiresAdmin: Remover.requiresAdmin(entry), detail: job.program
+                    ))
+                    continue
+                }
                 guard let (key, originalKey) = orphanKey(for: entry.lastPathComponent) else { continue }
                 let stem = Matcher.stem(entry.lastPathComponent.lowercased())
 
@@ -114,6 +97,10 @@ public enum OrphanFinder {
                 let registered = registeredCache[key] ?? isRegisteredBundleID(originalKey)
                 registeredCache[key] = registered
                 if registered { continue }
+
+                // A job that starts an existing program is in use, whatever its name says.
+                if location.category == .launchItems, entry.pathExtension == "plist",
+                   let job = LaunchJob(plist: entry), !job.isDangling() { continue }
 
                 let vendorShared = vendorPrefix(key).map(vendors.contains) ?? false
                 groups[key, default: []].append(LeftoverItem(
@@ -146,6 +133,12 @@ public enum OrphanFinder {
         "ch", "se", "jp", "cn", "ru", "tr", "it", "es", "ca", "au", "at", "be", "pl", "cz", "eu", "tv", "ai",
     ]
 
+    /// Belong to macOS (saved printers!), to command line tools or to frameworks used by many apps.
+    static let sharedPrefixes = EmbeddedCode.genericPrefixes.filter { !EmbeddedCode.vendorUpdaters.contains($0) } + [
+        "org.cups.", "org.swift.", "org.llvm.", "org.webkit.", "com.segment.", "com.firebase.", "com.onevcat.",
+        "com.plausiblelabs.", "com.breakpad.", "com.android.", "app.deepuninstall.",
+    ]
+
     /// `com.Foo.Bar.helper.plist` → (`com.foo.bar`, `com.Foo.Bar`)
     static func orphanKey(for filename: String) -> (String, String)? {
         var s = Matcher.stem(filename)
@@ -155,7 +148,7 @@ public enum OrphanFinder {
         guard tlds.contains(comps[0].lowercased()) else { return nil }   // skips TEAMID.xxx and random files
         let original = comps.prefix(3).joined(separator: ".")
         let key = original.lowercased()
-        if key.hasPrefix("com.apple.") { return nil }
+        if sharedPrefixes.contains(where: { key.hasPrefix($0) }) { return nil }
         return (key, original)
     }
 

@@ -22,6 +22,7 @@ struct DeepUninstallApp: App {
                     .keyboardShortcut("r")
             }
         }
+        Settings { SettingsView(exclusions: model.exclusions) }
     }
 }
 

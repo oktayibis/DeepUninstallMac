@@ -4,7 +4,9 @@ import SwiftUI
 
 enum SidebarItem: Hashable {
     case app(String)
+    case cleanup
     case orphans
+    case maintenance
 }
 
 enum AppSortOrder: String, CaseIterable, Identifiable {
@@ -28,7 +30,9 @@ final class AppModel {
     var isLoadingApps = false
     var searchText = ""
     var sortOrder: AppSortOrder = .name
-    var selection: SidebarItem?
+    var selection: SidebarItem? = .cleanup
+    let cleanup = CleanupModel()
+    let exclusions = Exclusions()
     var hasFullDiskAccess = PermissionChecker.hasFullDiskAccess()
     var showOnboarding = false
     private var droppedIDs = Set<String>()
@@ -96,7 +100,7 @@ final class AppModel {
         apps.removeAll { $0.id == app.id }
         appSizes[app.id] = nil
         droppedIDs.remove(app.id)
-        selection = nil
+        selection = .cleanup
     }
 
     func refreshPermissions() {

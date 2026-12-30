@@ -37,12 +37,14 @@ struct ContentView: View {
             if let app = model.app(withID: id) {
                 LeftoverDetailView(app: app, model: model).id(id)
             } else {
-                WelcomeView(model: model)
+                CleanupView(model: model)
             }
+        case .cleanup, nil:
+            CleanupView(model: model)
         case .orphans:
             OrphansView(model: model)
-        case nil:
-            WelcomeView(model: model)
+        case .maintenance:
+            MaintenanceView()
         }
     }
 }
@@ -55,8 +57,12 @@ struct SidebarView: View {
     var body: some View {
         List(selection: $model.selection) {
             Section {
+                Label("Clean Up", systemImage: "sparkles")
+                    .tag(SidebarItem.cleanup)
                 Label("Orphaned Files", systemImage: "questionmark.folder")
                     .tag(SidebarItem.orphans)
+                Label("Maintenance", systemImage: "wrench.and.screwdriver")
+                    .tag(SidebarItem.maintenance)
             }
             Section {
                 ForEach(model.filteredApps) { app in
@@ -137,32 +143,7 @@ struct PermissionBanner: View {
     }
 }
 
-// MARK: - Welcome / drop
-
-struct WelcomeView: View {
-    let model: AppModel
-    var body: some View {
-        VStack(spacing: 18) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 220, height: 160)
-                Image(systemName: "arrow.down.app")
-                    .font(.system(size: 56, weight: .light))
-                    .foregroundStyle(.secondary)
-            }
-            Text("Drop an app here")
-                .font(.title2.weight(.semibold))
-            Text("or select one from the list to find everything it left behind.")
-                .foregroundStyle(.secondary)
-            Button("Choose Application…") { model.showOpenPanel() }
-                .controlSize(.large)
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
+// MARK: - Drop
 
 struct DropOverlay: View {
     var body: some View {

@@ -6,13 +6,30 @@ public struct SearchLocation: Sendable, Hashable {
     /// Look one level into vendor folders, e.g. `Application Support/Google/Chrome`.
     public let descendIntoVendorFolders: Bool
     /// Files are named `Executable-date.ips`.
-    public let isCrashReports: Bool
+    public var isCrashReports: Bool { style == .crashReports }
+    public let style: Style
 
-    public init(url: URL, category: LeftoverCategory, descendIntoVendorFolders: Bool = false, isCrashReports: Bool = false) {
+    public enum Style: Sendable {
+        /// Entries are matched by bundle ID, team ID and name.
+        case standard
+        case crashReports
+        /// Installer receipts, matched by the installed files as well.
+        case receipts
+        /// Places next to personal files or settings. Only exact names count, never pre-selected.
+        case exactNames
+        /// Like `exactNames`, but only hidden entries (`~/.foo`).
+        case dotfiles
+        /// Command line tools: only symlinks that point into the app.
+        case symlinks
+        /// Homebrew's record of an installed app: `Caskroom/<token>/<version>/Foo.app`.
+        case caskroom
+    }
+
+    public init(url: URL, category: LeftoverCategory, descendIntoVendorFolders: Bool = false, style: Style = .standard) {
         self.url = url
         self.category = category
         self.descendIntoVendorFolders = descendIntoVendorFolders
-        self.isCrashReports = isCrashReports
+        self.style = style
     }
 }
 
@@ -31,10 +48,10 @@ public enum SearchLocations {
         let system = systemRoot.appendingPathComponent("Library")
 
         func u(_ p: String, _ c: LeftoverCategory, vendor: Bool = false, crash: Bool = false) -> SearchLocation {
-            SearchLocation(url: user.appendingPathComponent(p), category: c, descendIntoVendorFolders: vendor, isCrashReports: crash)
+            SearchLocation(url: user.appendingPathComponent(p), category: c, descendIntoVendorFolders: vendor, style: crash ? .crashReports : .standard)
         }
         func s(_ p: String, _ c: LeftoverCategory, vendor: Bool = false, crash: Bool = false) -> SearchLocation {
-            SearchLocation(url: system.appendingPathComponent(p), category: c, descendIntoVendorFolders: vendor, isCrashReports: crash)
+            SearchLocation(url: system.appendingPathComponent(p), category: c, descendIntoVendorFolders: vendor, style: crash ? .crashReports : .standard)
         }
 
         var list: [SearchLocation] = [
@@ -78,7 +95,19 @@ public enum SearchLocations {
             s("Audio/Plug-Ins/HAL", .extensions),
             s("Audio/Plug-Ins/Components", .extensions),
             s("Frameworks", .other),
-            SearchLocation(url: systemRoot.appendingPathComponent("private/var/db/receipts"), category: .receipts),
+            SearchLocation(url: systemRoot.appendingPathComponent("private/var/db/receipts"), category: .receipts, style: .receipts),
+            // Outside of Library
+            SearchLocation(url: systemRoot.appendingPathComponent("Users/Shared"), category: .other, style: .exactNames),
+            SearchLocation(url: home, category: .other, style: .dotfiles),
+            SearchLocation(url: home.appendingPathComponent(".config"), category: .other, style: .exactNames),
+            SearchLocation(url: home.appendingPathComponent(".cache"), category: .other, style: .exactNames),
+            SearchLocation(url: home.appendingPathComponent(".local/share"), category: .other, style: .exactNames),
+            SearchLocation(url: home.appendingPathComponent(".local/state"), category: .other, style: .exactNames),
+            SearchLocation(url: home.appendingPathComponent(".local/bin"), category: .other, style: .symlinks),
+            SearchLocation(url: systemRoot.appendingPathComponent("usr/local/bin"), category: .other, style: .symlinks),
+            SearchLocation(url: systemRoot.appendingPathComponent("opt/homebrew/bin"), category: .other, style: .symlinks),
+            SearchLocation(url: systemRoot.appendingPathComponent("opt/homebrew/Caskroom"), category: .receipts, style: .caskroom),
+            SearchLocation(url: systemRoot.appendingPathComponent("usr/local/Caskroom"), category: .receipts, style: .caskroom),
         ]
         if let darwinCacheRoot {
             list.append(SearchLocation(url: darwinCacheRoot, category: .caches))

@@ -46,6 +46,7 @@ extension LeftoverCategory {
 struct LeftoverRow: View {
     let item: LeftoverItem
     @Binding var isSelected: Bool
+    var onKeep: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -87,18 +88,32 @@ struct LeftoverRow: View {
             .help(Text("Show in Finder"))
         }
         .contentShape(Rectangle())
-        .help(Text(item.reason))
+        .help(Text(item.localizedReason))
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.url.path, forType: .string)
             }
+            if let onKeep { Button("Always Keep", action: onKeep) }
         }
     }
 }
 
-private struct RowBadge: View {
+extension LeftoverItem {
+    var localizedReason: String {
+        let explanation = matchKind.explanation.localized
+        guard let detail, !detail.isEmpty else { return explanation }
+        return "\(explanation) · \(detail)"
+    }
+}
+
+extension String {
+    /// Translates texts that come from the core library.
+    var localized: String { Bundle.main.localizedString(forKey: self, value: self, table: nil) }
+}
+
+struct RowBadge: View {
     let text: LocalizedStringKey
     let color: Color
 
@@ -145,45 +160,85 @@ struct ActionBar: View {
 
 struct SummaryView: View {
     let result: RemovalResult
+    let onRemoveRemaining: (() -> Void)?
     let onDone: () -> Void
 
+    @State private var restoreMessage: String?
+    @State private var isRestored = false
+
+    private var isClean: Bool { result.failures.isEmpty && result.remaining.isEmpty }
+    /// The Trash still takes up the space, so don't claim it is free.
+    private var freed: Int64 { result.mode == .trash ? result.deletedBytes : result.freedBytes }
+    private var inTrash: Int64 { result.freedBytes - freed }
+
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: result.failures.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(result.failures.isEmpty ? .green : .orange)
-            Text(result.mode == .trash ? "Moved to Trash" : "Permanently Deleted")
-                .font(.title2.weight(.semibold))
-            Text("\(result.removed.count) items removed · \(result.freedBytes.formattedBytes) freed")
-                .foregroundStyle(.secondary)
-            if result.skippedAdmin > 0 {
-                Text("\(result.skippedAdmin) items requiring administrator privileges were skipped.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            if !result.failures.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Could not remove:").font(.callout.weight(.semibold))
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(result.failures, id: \.self) { failure in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(failure.url.abbreviatedPath).font(.caption).lineLimit(1).truncationMode(.middle)
-                                    Text(failure.message).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 140)
+        VStack(spacing: 14) {
+            Image(systemName: isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(isClean ? .green : .orange)
+            Text("\(result.removed.count) items removed").font(.title2.weight(.semibold))
+            VStack(spacing: 4) {
+                if freed > 0 { Text("\(freed.formattedBytes) freed") }
+                if inTrash > 0 { Text("\(inTrash.formattedBytes) will be freed when you empty the Trash.") }
+                if result.skippedAdmin > 0 {
+                    Text("\(result.skippedAdmin) items requiring administrator privileges were skipped.")
                 }
-                .padding(10)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             }
-            Button("Done", action: onDone)
-                .keyboardShortcut(.defaultAction)
-                .controlSize(.large)
+            .font(.callout).foregroundStyle(.secondary)
+
+            if !result.failures.isEmpty {
+                pathList("Could not remove:", result.failures.map { ($0.url, $0.message.localized) })
+            }
+            if !result.remaining.isEmpty {
+                pathList("Still there after a second scan:", result.remaining.map { ($0.url, $0.localizedReason) })
+            }
+            if let restoreMessage { Text(restoreMessage).font(.callout).foregroundStyle(.secondary) }
+
+            HStack {
+                if !result.trashed.isEmpty {
+                    Button("Put Back", action: putBack).disabled(isRestored)
+                        .help(Text("Moves the items from the Trash back to where they were."))
+                }
+                Spacer()
+                if !result.remaining.isEmpty, let onRemoveRemaining, !isRestored {
+                    Button("Remove These Too", action: onRemoveRemaining)
+                }
+                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
         }
         .padding(28)
-        .frame(width: 440)
+        .frame(width: 460)
+    }
+
+    private func putBack() {
+        let failed = Remover.restore(result.trashed).count
+        isRestored = true
+        // Files moved with the administrator password are not tracked.
+        let missing = failed + result.removed.count - result.trashed.count
+        restoreMessage = missing <= 0
+            ? String(localized: "Everything was put back.")
+            : String(localized: "\(result.trashed.count - failed) items were put back. Check the Trash for the others.")
+    }
+
+    private func pathList(_ title: LocalizedStringKey, _ rows: [(URL, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.callout.weight(.semibold))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(rows, id: \.0) { url, message in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(url.abbreviatedPath).font(.caption).lineLimit(1).truncationMode(.middle)
+                            Text(message).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 120)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 }

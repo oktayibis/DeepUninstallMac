@@ -20,6 +20,12 @@ struct LeftoverDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if app.hasSystemExtension {
+                Label("This app has a system extension. macOS removes it together with the app, sometimes only after a restart.", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Divider()
             if isScanning {
                 ProgressView("Scanning for leftovers…")
@@ -30,16 +36,19 @@ struct LeftoverDetailView: View {
             Divider()
             ActionBar(
                 selectedCount: selected.count, totalCount: items.count, selectedBytes: selectedBytes,
-                buttonTitle: String(localized: "Uninstall"), isWorking: isRemoving, action: uninstall
+                buttonTitle: String(localized: "Uninstall"), isWorking: isRemoving, action: { uninstall(selectedItems) }
             )
         }
         .task(id: app.id) { await scan() }
         .sheet(item: $result) { result in
-            SummaryView(result: result) {
-                let appRemoved = result.removed.contains { $0.standardizedFileURL == app.url.standardizedFileURL }
+            SummaryView(result: result, onRemoveRemaining: {
                 self.result = nil
-                if appRemoved { model.didRemove(app) } else { Task { await scan() } }
-            }
+                uninstall(result.remaining)
+            }, onDone: {
+                self.result = nil
+                // Checked on disk: the app may have been put back.
+                if FileManager.default.fileExists(atPath: app.url.path) { Task { await scan() } } else { model.didRemove(app) }
+            })
         }
     }
 
@@ -77,7 +86,7 @@ struct LeftoverDetailView: View {
             ForEach(groups, id: \.0) { category, categoryItems in
                 Section {
                     ForEach(categoryItems) { item in
-                        LeftoverRow(item: item, isSelected: binding(for: item.id))
+                        LeftoverRow(item: item, isSelected: binding(for: item.id), onKeep: item.category == .application ? nil : { keep(item) })
                     }
                 } header: {
                     CategoryHeader(category: category, items: categoryItems, selected: $selected)
@@ -100,19 +109,31 @@ struct LeftoverDetailView: View {
         let installed = model.apps
         let found = await Task.detached(priority: .userInitiated) {
             LeftoverFinder.find(for: target, installedApps: installed)
-        }.value
+        }.value.filter { !model.exclusions.contains($0.url) || $0.category == .application }
         items = found
         selected = Set(found.filter(\.selectedByDefault).map(\.id))
         isScanning = false
     }
 
-    private func uninstall() {
+    private func keep(_ item: LeftoverItem) {
+        model.exclusions.add(item.url)
+        items.removeAll { $0.id == item.id }
+        selected.remove(item.id)
+    }
+
+    private func uninstall(_ requested: [LeftoverItem]) {
         Task {
             isRemoving = true
             defer { isRemoving = false }
-            if let r = await UninstallWorkflow.run(items: selectedItems, appName: app.name, bundleID: app.bundleID) {
-                result = r
+            guard var r = await UninstallWorkflow.run(items: requested, appName: app.name, bundleID: app.bundleID) else { return }
+            if !FileManager.default.fileExists(atPath: app.url.path) {
+                let (target, offered, partial) = (app, items, r)
+                let installed = model.apps.filter { $0.id != app.id }
+                r.remaining = await Task.detached(priority: .userInitiated) {
+                    LeftoverFinder.remaining(for: target, installedApps: installed, offered: offered, requested: requested, result: partial)
+                }.value.filter { !model.exclusions.contains($0.url) }
             }
+            result = r
         }
     }
 }

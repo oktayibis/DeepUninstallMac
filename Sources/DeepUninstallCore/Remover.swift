@@ -16,29 +16,54 @@ public enum Remover {
 
     /// Paths that must never be removed, no matter what the matcher says.
     public static func isProtected(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        let path = url.standardizedFileURL.path
-        let comps = url.standardizedFileURL.pathComponents
+        if isProtectedPath(url.standardizedFileURL, home: home) { return true }
+        // A parent folder may be a symlink into a protected place. The last component is not resolved:
+        // removing a symlink only removes the link.
+        let resolved = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent)
+        return isProtectedPath(resolved.standardizedFileURL, home: home)
+    }
+
+    private static func isProtectedPath(_ url: URL, home: URL) -> Bool {
+        let path = url.path
+        let comps = url.pathComponents
+        guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return true }
         if comps.count < 3 { return true }  // "/", "/Users", "/Library", …
+        if comps.count == 3, ["Users", "Volumes", "opt", "private", "usr", "var", "System"].contains(comps[1]) { return true }
 
         let homePath = home.standardizedFileURL.path
-        var exact: Set<String> = [
-            "/Applications", "/Library", "/System", "/Users", "/private", "/var", "/usr",
-            homePath, homePath + "/Library", homePath + "/Applications", homePath + "/Documents",
-            homePath + "/Desktop", homePath + "/Downloads",
-        ]
+        var exact: Set<String> = [homePath]
+        exact.formUnion([
+            "Library", "Applications", "Documents", "Desktop", "Downloads", "Movies", "Music", "Pictures", "Public",
+            ".Trash", ".local", "Library/Developer", "Library/Developer/Xcode", "Library/Developer/CoreSimulator",
+            "Library/Application Support/MobileSync", "Library/Application Support/MobileSync/Backup",
+        ].map { homePath + "/" + $0 })
         exact.formUnion(SearchLocations.standard(home: home).map { $0.url.standardizedFileURL.path })
         if exact.contains(path) { return true }
 
-        let forbiddenPrefixes = ["/System/", "/usr/", "/bin/", "/sbin/", "/private/etc/", "/Library/Apple/"]
+        // Personal data and credentials: neither the folder nor anything inside.
+        let personal = [
+            ".ssh", ".gnupg", ".aws", ".kube", "Library/Keychains", "Library/Mail", "Library/Messages", "Library/Calendars",
+            "Library/Mobile Documents", "Library/CloudStorage", "Library/Accounts", "Library/Safari",
+            "Library/Application Support/AddressBook", "Library/Application Support/com.apple.TCC",
+        ].map { homePath + "/" + $0 }
+        if personal.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return true }
+
+        if path.hasPrefix("/usr/local/") { return comps.count < 5 }   // /usr/local/bin/tool is fine
+        let forbiddenPrefixes = [
+            "/System/", "/usr/", "/bin/", "/sbin/", "/etc/", "/private/etc/", "/private/var/db/", "/var/db/",
+            "/Library/Apple/", "/Library/Extensions/", "/Library/Keychains/",
+        ]
         return forbiddenPrefixes.contains { path.hasPrefix($0) }
     }
 
     // MARK: - Removal
 
     /// Removes items. Items needing root are batched into a single password prompt if `allowAdmin`.
-    public static func remove(_ items: [LeftoverItem], mode: RemovalMode, allowAdmin: Bool) async -> RemovalResult {
+    public static func remove(_ items: [LeftoverItem], mode: RemovalMode, allowAdmin: Bool, log: URL? = nil) async -> RemovalResult {
         await Task.detached(priority: .userInitiated) {
-            performRemoval(items, mode: mode, allowAdmin: allowAdmin)
+            let result = performRemoval(items, mode: mode, allowAdmin: allowAdmin)
+            if let log { RemovalLog.append(result, to: log) }
+            return result
         }.value
     }
 
@@ -46,10 +71,16 @@ public enum Remover {
         let fm = FileManager.default
         var result = RemovalResult(mode: mode)
         var adminQueue: [LeftoverItem] = []
-        let userAgents = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents").path + "/"
+        let library = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+        let userAgents = library + "/LaunchAgents/"
 
-        for item in items {
-            if isProtected(item.url) {
+        // Jobs first, so launchd doesn't restart a helper while its app is being removed.
+        let ordered = items.filter { $0.category == .launchItems } + items.filter { $0.category != .launchItems }
+        var stoppedHelpers = false
+
+        for item in ordered {
+            // Receipts live in a protected folder, but `pkgutil --forget` only drops the record.
+            if item.forgetPackageID == nil, isProtected(item.url) {
                 result.failures.append(.init(url: item.url, message: "Protected location"))
                 continue
             }
@@ -57,8 +88,16 @@ public enum Remover {
                 result.removed.append(item.url)  // already gone
                 continue
             }
+            if item.requiresAdmin && !allowAdmin {
+                result.skippedAdmin += 1
+                continue
+            }
+            if item.category != .launchItems, !stoppedHelpers {
+                stoppedHelpers = true
+                result.stoppedProcesses = ProcessStopper.stop(under: items.filter { $0.category == .application }.map(\.url))
+            }
             if item.requiresAdmin {
-                if allowAdmin { adminQueue.append(item) } else { result.skippedAdmin += 1 }
+                adminQueue.append(item)
                 continue
             }
             if item.url.path.hasPrefix(userAgents), item.url.pathExtension == "plist" {
@@ -66,7 +105,10 @@ public enum Remover {
             }
             do {
                 switch mode {
-                case .trash: try fm.trashItem(at: item.url, resultingItemURL: nil)
+                case .trash:
+                    var destination: NSURL?
+                    try fm.trashItem(at: item.url, resultingItemURL: &destination)
+                    if let destination { result.trashed.append(.init(original: item.url, inTrash: destination as URL)) }
                 case .permanent: try fm.removeItem(at: item.url)
                 }
                 result.removed.append(item.url)
@@ -91,7 +133,22 @@ public enum Remover {
                 }
             }
         }
+
+        // cfprefsd keeps preferences in memory and could write the deleted files again. launchd restarts it.
+        if result.removed.contains(where: { $0.path.hasPrefix(library + "/Preferences/") || $0.path.hasPrefix(library + "/Containers/") }) {
+            run("/usr/bin/killall", ["-u", NSUserName(), "cfprefsd"])
+        }
         return result
+    }
+
+    /// Moves items back from the Trash. Returns the ones that could not be restored.
+    public static func restore(_ items: [TrashedItem]) -> [TrashedItem] {
+        let fm = FileManager.default
+        return items.filter { item in
+            guard !fm.fileExists(atPath: item.original.path) else { return true }
+            try? fm.createDirectory(at: item.original.deletingLastPathComponent(), withIntermediateDirectories: true)
+            return (try? fm.moveItem(at: item.inTrash, to: item.original)) == nil
+        }
     }
 
     static func isPermissionError(_ error: Error) -> Bool {
@@ -118,6 +175,13 @@ public enum Remover {
             var cmd = ""
             if item.url.path.hasPrefix("/Library/LaunchDaemons/") {
                 lines.append("/bin/launchctl bootout system \(src) >/dev/null 2>&1")
+            }
+            if item.url.path.hasPrefix("/Library/LaunchAgents/") {
+                lines.append("/bin/launchctl bootout gui/\(getuid()) \(src) >/dev/null 2>&1")
+            }
+            if let package = item.forgetPackageID {
+                lines.append("if ! /usr/sbin/pkgutil --forget \(shellQuote(package)) >/dev/null 2>&1; then echo FAIL:\(i); fi")
+                continue
             }
             switch mode {
             case .permanent:

@@ -56,11 +56,20 @@ struct ItemClassifier: Sendable {
     /// - Parameter inVendorFolder: the entry lives inside a folder of this vendor, so short names
     ///   such as "CEP" or "PS" can be trusted to mean the vendor's components.
     func classify(_ name: String, crashReports: Bool = false, inVendorFolder: Bool = false) -> Classification? {
+        let lower = name.lowercased()
+        if identity.appGroups.contains(lower) {
+            var result = finish((.high, .teamGroup), name)
+            if others.appGroups.contains(lower) { result.risk = .sharedComponent }
+            return result
+        }
+        if others.appGroups.contains(lower) { return nil }
+
         let base = Matcher.match(name, identity: identity, others: others, crashReports: crashReports)
         if let base, base.0 == .high { return finish(base, name) }
+        if let helper = matchEmbeddedHelper(name) { return helper }
+        if Matcher.isOwnedByOther(name, others: others) { return nil }
 
         guard let rule, inVendorFolder || isVendorNamed(name, rule) else { return base.map { finish($0, name) } }
-        if Matcher.isOwnedByOther(name, others: others) { return nil }
 
         // Adobe/Lightroom belongs to Lightroom Classic, even when uninstalling "Lightroom".
         let mine = product.map { claims($0, name) } ?? false
@@ -76,6 +85,23 @@ struct ItemClassifier: Sendable {
             )
         }
         return matchInstallerCode(name) ?? matchProductName(name, claimed: mine) ?? base.map { finish($0, name) }
+    }
+
+    /// Files of helpers that ship inside the app: login items, XPC services, privileged tools.
+    private func matchEmbeddedHelper(_ name: String) -> Classification? {
+        var s = Matcher.stem(name.lowercased())
+        if s.hasPrefix("group.") { s.removeFirst("group.".count) }
+        guard let id = identity.relatedBundleIDs.first(where: { s == $0 || s.hasPrefix($0 + ".") }) else { return nil }
+        // The helper is itself an installed app, e.g. a companion app.
+        if others.bundleIDs.contains(where: { s == $0 || s.hasPrefix($0 + ".") }) { return nil }
+
+        var result = finish((.medium, .relatedBundleID), name)
+        if others.relatedBundleIDs.contains(id) || (vendorHasOtherApps && rule?.isShared(name) == true) {
+            return Classification(confidence: .low, kind: .sharedComponent, risk: .sharedComponent, detail: rule?.name)
+        }
+        // Third-party code embedded in the app may serve other software as well.
+        if OrphanFinder.vendorPrefix(id) != identity.bundleID.flatMap(OrphanFinder.vendorPrefix) { result.confidence = .low }
+        return result
     }
 
     // MARK: - Vendor rules

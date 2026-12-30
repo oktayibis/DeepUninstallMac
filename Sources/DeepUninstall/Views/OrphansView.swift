@@ -49,7 +49,7 @@ struct OrphansView: View {
                     ForEach(groups) { group in
                         DisclosureGroup(isExpanded: expandedBinding(group.key)) {
                             ForEach(group.items) { item in
-                                LeftoverRow(item: item, isSelected: itemBinding(item.id))
+                                LeftoverRow(item: item, isSelected: itemBinding(item.id), onKeep: { keep(item) })
                             }
                         } label: {
                             groupLabel(group)
@@ -67,7 +67,7 @@ struct OrphansView: View {
         }
         .task { await scan() }
         .sheet(item: $result) { result in
-            SummaryView(result: result) {
+            SummaryView(result: result, onRemoveRemaining: nil) {
                 self.result = nil
                 Task { await scan() }
             }
@@ -79,7 +79,14 @@ struct OrphansView: View {
             Toggle(isOn: groupBinding(group)) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(group.key).font(.body.monospaced())
-                    Text("\(group.items.count) items").font(.caption).foregroundStyle(.secondary)
+                    Group {
+                        if group.items.contains(where: { $0.matchKind == .danglingJob }) {
+                            Text("Background job whose program no longer exists")
+                        } else {
+                            Text("\(group.items.count) items")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .toggleStyle(.checkbox)
@@ -118,9 +125,20 @@ struct OrphansView: View {
             OrphanFinder.find(installedApps: installed, isRegisteredBundleID: { bundleID in
                 NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
             })
-        }.value
+        }.value.compactMap { group in
+            var group = group
+            group.items.removeAll { model.exclusions.contains($0.url) }
+            return group.items.isEmpty ? nil : group
+        }
         selected = []
         isScanning = false
+    }
+
+    private func keep(_ item: LeftoverItem) {
+        model.exclusions.add(item.url)
+        selected.remove(item.id)
+        for i in groups.indices { groups[i].items.removeAll { $0.id == item.id } }
+        groups.removeAll(where: \.items.isEmpty)
     }
 
     private func remove() {

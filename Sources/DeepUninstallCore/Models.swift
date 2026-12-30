@@ -15,6 +15,10 @@ public struct AppInfo: Identifiable, Hashable, Sendable {
     /// Bundle IDs of helpers embedded in the app (login items, XPC services, app extensions,
     /// SMJobBless helpers). Files belonging to them belong to this app too.
     public let relatedBundleIDs: [String]
+    /// Shared containers the app is entitled to use (`Group Containers/<group>`).
+    public let appGroups: [String]
+    /// macOS itself removes system extensions, possibly only after a restart.
+    public let hasSystemExtension: Bool
     /// Installer/uninstaller/helper apps that live next to a main app. Hidden from the list,
     /// but still known so they are never mistaken for foreign apps.
     public var isComponent: Bool
@@ -29,6 +33,8 @@ public struct AppInfo: Identifiable, Hashable, Sendable {
         version: String? = nil,
         teamID: String? = nil,
         relatedBundleIDs: [String] = [],
+        appGroups: [String] = [],
+        hasSystemExtension: Bool = false,
         isComponent: Bool = false
     ) {
         self.url = url
@@ -40,6 +46,8 @@ public struct AppInfo: Identifiable, Hashable, Sendable {
         self.version = version
         self.teamID = teamID
         self.relatedBundleIDs = relatedBundleIDs
+        self.appGroups = appGroups
+        self.hasSystemExtension = hasSystemExtension
         self.isComponent = isComponent
     }
 }
@@ -105,7 +113,7 @@ public enum MatchKind: String, Sendable {
         case .name: "Named like the app"
         case .olderVersion: "Left over from an older version of this product"
         case .vendor: "Known component of this product"
-        case .reference: "Started a file that belongs to the app"
+        case .reference: "Starts a file that belongs to the app"
         case .receipt: "Installer receipt"
         case .crashReport: "Crash report of the app"
         case .partialName: "Name resembles the app (weak match)"
@@ -194,15 +202,24 @@ public struct RemovalFailure: Hashable, Sendable {
     public let message: String
 }
 
+public struct TrashedItem: Hashable, Sendable {
+    public let original: URL
+    public let inTrash: URL
+}
+
 public struct RemovalResult: Identifiable, Sendable {
     public let id = UUID()
     public var removed: [URL] = []
     public var failures: [RemovalFailure] = []
     public var skippedAdmin: Int = 0
     public var freedBytes: Int64 = 0
+    /// Part of `freedBytes` that was deleted for good although the rest went to the Trash.
+    public var deletedBytes: Int64 = 0
     public var stoppedProcesses: Int = 0
     /// Filled by the UI after a verification scan.
-    public var remaining: [URL] = []
+    public var remaining: [LeftoverItem] = []
+    /// Where items went in the Trash, so the removal can be undone.
+    public var trashed: [TrashedItem] = []
     public var mode: RemovalMode
     public init(mode: RemovalMode) { self.mode = mode }
 }
