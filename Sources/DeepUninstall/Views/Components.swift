@@ -192,6 +192,9 @@ struct SummaryView: View {
             if !result.remaining.isEmpty {
                 pathList("Still there after a second scan:", result.remaining.map { ($0.url, $0.localizedReason) })
             }
+            if isClean && AppModel.shared.management.suggestsRating {
+                Button("Happy with it? Rate DeepUninstall", action: rate).buttonStyle(.link).font(.callout)
+            }
             if let restoreMessage { Text(restoreMessage).font(.callout).foregroundStyle(.secondary) }
 
             HStack {
@@ -209,6 +212,15 @@ struct SummaryView: View {
         }
         .padding(28)
         .frame(width: 460)
+    }
+
+    private func rate() {
+        onDone()
+        Task {
+            // One sheet has to be gone before the next can open.
+            try? await Task.sleep(for: .milliseconds(600))
+            AppModel.shared.management.feedback = .rating
+        }
     }
 
     private func putBack() {

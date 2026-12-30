@@ -35,6 +35,7 @@ extension MaintenanceTask {
 }
 
 struct MaintenanceView: View {
+    let management: AppManagement
     @State private var running: MaintenanceTask?
     @State private var outcome: [MaintenanceTask: String] = [:]
     @State private var confirmSnapshots = false
@@ -50,7 +51,7 @@ struct MaintenanceView: View {
             .padding(20)
             Divider()
             List {
-                ForEach(MaintenanceTask.allCases) { task in row(task) }
+                ForEach(MaintenanceTask.allCases.filter { management.isOn(Feature.maintenance($0)) }) { task in row(task) }
                 HStack(spacing: 12) {
                     Image(systemName: "power").foregroundStyle(.tint).frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
@@ -107,9 +108,28 @@ struct MaintenanceView: View {
 
 struct SettingsView: View {
     let exclusions: Exclusions
+    @Bindable var management: AppManagement
+    @State private var code = ""
+    @State private var codeMessage: LocalizedStringKey?
 
     var body: some View {
         Form {
+            if management.isConnected {
+                Section("Updates") {
+                    Toggle("Check for updates when the app opens", isOn: $management.checksAutomatically)
+                    if management.hasCode {
+                        LabeledContent("Personal code") {
+                            Button("Remove") { Task { await management.removeCode() } }
+                        }
+                    } else {
+                        LabeledContent("Personal code") {
+                            TextField("", text: $code, prompt: Text("Only if you were given one")).labelsHidden().onSubmit(enterCode)
+                            Button("Use", action: enterCode).disabled(code.isEmpty)
+                        }
+                    }
+                    if let codeMessage { Text(codeMessage).font(.callout).foregroundStyle(.secondary) }
+                }
+            }
             Section("Always keep") {
                 if exclusions.paths.isEmpty {
                     Text("Right-click an item in a list and choose “Always Keep” to never see it again.")
@@ -133,6 +153,16 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 340)
+        .frame(width: 520, height: management.isConnected ? 460 : 340)
+    }
+
+    private func enterCode() {
+        Task {
+            switch await management.enter(code: code) {
+            case .accepted: (code, codeMessage) = ("", "The code works.")
+            case .unknown: codeMessage = "This code is not known."
+            case .tryLater: codeMessage = "Couldn't check the code. Try again later."
+            }
+        }
     }
 }

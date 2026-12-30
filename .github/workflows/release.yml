@@ -1,5 +1,7 @@
 name: Release
 
+# Runs when a version tag is pushed. Does nothing when release.sh already made the release on a Mac,
+# or while the signing secrets are not set up (see docs/release.md).
 on:
   push:
     tags: ['v*']
@@ -8,7 +10,27 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SECRETS: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' && secrets.NOTARY_KEY_P8 != '' }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is already released"
+          elif [ "$HAS_SECRETS" != true ]; then
+            echo "::warning::Signing secrets are missing. Use release.sh on a Mac."
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -58,16 +80,14 @@ jobs:
           export NOTARY_ARGS="--key $RUNNER_TEMP/notary.p8 --key-id $KEY_ID --issuer $ISSUER_ID"
           ./package.sh
           cd dist
-          mv DeepUninstall.dmg "DeepUninstall-$VERSION.dmg"
-          mv DeepUninstall.zip "DeepUninstall-$VERSION.zip"
-          shasum -a 256 *.dmg *.zip > checksums.txt
+          shasum -a 256 DeepUninstall.dmg DeepUninstall.zip > checksums.txt
 
-      - name: Publish as draft
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip dist/checksums.txt \
-            --draft --generate-notes --title "DeepUninstall ${GITHUB_REF_NAME#v}"
+            --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md" --title "DeepUninstall $GITHUB_REF_NAME"
 
       - name: Remove signing files
         if: always()

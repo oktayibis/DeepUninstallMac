@@ -4,7 +4,7 @@
 
 # DeepUninstall
 
-A small, native macOS app that uninstalls apps completely and frees disk space. No background processes, no account, no telemetry. English and Turkish.
+A small, native macOS app that uninstalls apps completely and frees disk space. No background processes, no account, no tracking. English and Turkish.
 
 ---
 
@@ -23,6 +23,8 @@ A small, native macOS app that uninstalls apps completely and frees disk space. 
 **Orphaned files** of apps that are already gone, and background jobs whose program no longer exists.
 
 **Maintenance**: five fixes for specific problems, such as a broken “Open With” menu.
+
+**Updates and feedback** in the app. When it opens it asks its own server for updates, sending the app version and language; this can be turned off in Settings. Feedback is sent only when you press Send. Names of your apps and files never leave your Mac.
 
 **Safety**
 - Nothing is removed without confirmation. Items go to the Trash, with *Put Back*, unless you choose to delete them.

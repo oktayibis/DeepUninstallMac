@@ -175,7 +175,8 @@ struct CleanupView: View {
     }
 
     private func scan() {
-        Task { await cleanup.scan(includePersonalFolders: model.hasFullDiskAccess, exclusions: model.exclusions) }
+        let groups = CleanupGroup.allCases.filter { model.management.isOn(Feature.cleanup($0)) }
+        Task { await cleanup.scan(groups, includePersonalFolders: model.hasFullDiskAccess, exclusions: model.exclusions) }
     }
 
     private func clean() {
