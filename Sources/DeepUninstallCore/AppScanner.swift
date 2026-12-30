@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 public enum AppBundleReader {
     /// Reads metadata of a `.app` bundle. Reads Info.plist directly to avoid `Bundle` caching.
@@ -13,6 +12,7 @@ public enum AppBundleReader {
             return v
         }
 
+        let signature = EmbeddedCode.signature(of: url)
         return AppInfo(
             url: url,
             name: url.deletingPathExtension().lastPathComponent,
@@ -21,19 +21,11 @@ public enum AppBundleReader {
             displayName: string("CFBundleDisplayName"),
             executableName: string("CFBundleExecutable"),
             version: string("CFBundleShortVersionString") ?? string("CFBundleVersion"),
-            teamID: teamID(for: url)
+            teamID: signature.teamID,
+            relatedBundleIDs: EmbeddedCode.relatedBundleIDs(in: url, info: info, appID: string("CFBundleIdentifier")),
+            appGroups: signature.appGroups,
+            hasSystemExtension: EmbeddedCode.hasSystemExtension(url)
         )
-    }
-
-    /// Team identifier from the code signature (no validation, fast).
-    public static func teamID(for url: URL) -> String? {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return nil }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let dict = info as? [String: Any]
-        else { return nil }
-        return dict[kSecCodeInfoTeamIdentifier as String] as? String
     }
 }
 

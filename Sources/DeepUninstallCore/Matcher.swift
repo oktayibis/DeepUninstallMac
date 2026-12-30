@@ -7,6 +7,8 @@ public struct AppIdentity: Sendable {
     public let rawNames: [String]       // lowercased, for crash report prefixes
     public let teamID: String?          // lowercased
     public let vendor: String?          // normalized 2nd bundle-ID component
+    public let relatedBundleIDs: [String]   // lowercased
+    public let appGroups: Set<String>       // lowercased
 
     /// Names too generic to identify an app on their own.
     static let genericNames: Set<String> = [
@@ -18,6 +20,8 @@ public struct AppIdentity: Sendable {
     public init(app: AppInfo) {
         bundleID = app.bundleID?.lowercased()
         teamID = app.teamID?.lowercased()
+        relatedBundleIDs = app.relatedBundleIDs.map { $0.lowercased() }
+        appGroups = Set(app.appGroups.map { $0.lowercased() })
 
         let raw = [app.name, app.bundleName, app.displayName, app.executableName]
             .compactMap { $0?.lowercased() }
@@ -38,6 +42,9 @@ public struct OwnershipIndex: Sendable {
     public let bundleIDs: [String]
     public let names: Set<String>
     public let teamIDCounts: [String: Int]
+    /// Helpers embedded in other apps, minus those that carry the target's own bundle ID.
+    public let relatedBundleIDs: Set<String>
+    public let appGroups: Set<String>
 
     public init(apps: [AppInfo], excluding target: AppInfo) {
         let identity = AppIdentity(app: target)
@@ -45,12 +52,20 @@ public struct OwnershipIndex: Sendable {
         bundleIDs = Array(Set(others.compactMap { $0.bundleID?.lowercased() }).subtracting([identity.bundleID ?? ""]))
         var n = Set<String>()
         var t: [String: Int] = [:]
+        var related = Set<String>(), groups = Set<String>()
         for app in others {
+            related.formUnion(app.relatedBundleIDs.map { $0.lowercased() })
+            groups.formUnion(app.appGroups.map { $0.lowercased() })
             n.formUnion(AppIdentity(app: app).names)
             if let team = app.teamID?.lowercased(), app.bundleID?.lowercased() != identity.bundleID { t[team, default: 0] += 1 }
         }
         names = n.subtracting(identity.names)
         teamIDCounts = t
+        appGroups = groups
+        relatedBundleIDs = related.filter { id in
+            guard let own = identity.bundleID else { return true }
+            return id != own && !id.hasPrefix(own + ".")
+        }
     }
 }
 
@@ -75,6 +90,15 @@ public enum Matcher {
         return s
     }
 
+    /// True if the entry carries the bundle ID or the name of another installed app.
+    static func isOwnedByOther(_ filename: String, others: OwnershipIndex) -> Bool {
+        var s = stem(filename.lowercased())
+        if s.hasPrefix("group.") { s.removeFirst("group.".count) }
+        return others.bundleIDs.contains { s == $0 || s.hasPrefix($0 + ".") }
+            || others.relatedBundleIDs.contains { s == $0 || s.hasPrefix($0 + ".") }
+            || others.names.contains(normalize(s))
+    }
+
     /// Decides whether a directory entry belongs to the app.
     public static func match(
         _ filename: String,
@@ -96,6 +120,8 @@ public enum Matcher {
             if s.hasPrefix(bid + ".") {
                 // e.g. uninstalling com.foo.app must not take com.foo.app.pro (another installed app)
                 if ownedByOther(s, longerThan: bid.count) { return nil }
+                // "com.foo" alone is a whole vendor, not an app.
+                if bid.split(separator: ".").count < 3 { return (.low, .bundleIDPrefix) }
                 return (.high, .bundleIDPrefix)
             }
         }

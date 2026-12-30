@@ -1,58 +1,76 @@
-name: Release Pipeline
+name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  release:
     runs-on: macos-15
-
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the build number is the commit count
 
       - name: Select Xcode 16 (Swift 6)
         run: |
           for xcode in /Applications/Xcode_16*.app /Applications/Xcode.app; do
-            if [ -d "$xcode" ]; then
-              echo "Selecting $xcode"
-              sudo xcode-select -s "$xcode"
-              break
-            fi
+            if [ -d "$xcode" ]; then sudo xcode-select -s "$xcode"; break; fi
           done
           swift --version
 
-      - name: Run Unit Tests
+      - name: Test
         run: swift test
 
-      - name: Build & Package DMG and ZIP
+      - name: Import signing certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY_P8 }}
         run: |
-          chmod +x build.sh package.sh
+          if [ -z "$CERTIFICATE_P12" ] || [ -z "$NOTARY_KEY" ]; then
+            echo "::error::Signing secrets are missing. An unsigned app is never released."; exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          PASSWORD="$(uuidgen)"
+          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
+          [ -n "$IDENTITY" ] || { echo "::error::No Developer ID Application certificate found"; exit 1; }
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize
+        env:
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          export VERSION="${GITHUB_REF_NAME#v}"
+          export NOTARY_ARGS="--key $RUNNER_TEMP/notary.p8 --key-id $KEY_ID --issuer $ISSUER_ID"
           ./package.sh
-
-      - name: Prepare Versioned Artifacts
-        run: |
-          VERSION="${GITHUB_REF_NAME}"
           cd dist
-          cp DeepUninstall.dmg "DeepUninstall-${VERSION}.dmg"
-          cp DeepUninstall.zip "DeepUninstall-${VERSION}.zip"
-          shasum -a 256 "DeepUninstall-${VERSION}.dmg" "DeepUninstall-${VERSION}.zip" > checksums.txt
-          ls -lh
+          mv DeepUninstall.dmg "DeepUninstall-$VERSION.dmg"
+          mv DeepUninstall.zip "DeepUninstall-$VERSION.zip"
+          shasum -a 256 *.dmg *.zip > checksums.txt
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: "DeepUninstall ${{ github.ref_name }}"
-          generate_release_notes: true
-          draft: false
-          prerelease: false
-          files: |
-            dist/DeepUninstall-${{ github.ref_name }}.dmg
-            dist/DeepUninstall-${{ github.ref_name }}.zip
-            dist/checksums.txt
+      - name: Publish as draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip dist/checksums.txt \
+            --draft --generate-notes --title "DeepUninstall ${GITHUB_REF_NAME#v}"
+
+      - name: Remove signing files
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8"

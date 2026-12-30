@@ -62,6 +62,39 @@ enum UninstallWorkflow {
             }
         }
 
-        return await Remover.remove(items, mode: mode, allowAdmin: allowAdmin)
+        return await Remover.remove(items, mode: mode, allowAdmin: allowAdmin, log: RemovalLog.defaultURL)
+    }
+
+    static func clean(_ items: [CleanupItem]) async -> RemovalResult? {
+        guard !items.isEmpty else { return nil }
+        let total = items.reduce(0) { $0 + $1.size }.formattedBytes
+        let finalCount = items.filter { $0.action != .remove }.count
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Remove \(items.count) items (\(total))?")
+        var info: [String] = []
+        if finalCount < items.count {
+            info.append(String(localized: "Items in the Trash can be restored, but the space is only freed when you empty it."))
+            alert.addButton(withTitle: String(localized: "Move to Trash"))
+        }
+        if finalCount > 0 {
+            info.append(String(localized: "\(finalCount) items (simulators and files from the Trash) are always deleted permanently."))
+        }
+        alert.informativeText = info.joined(separator: "\n\n")
+        let permanent = alert.addButton(withTitle: String(localized: "Delete Permanently"))
+        permanent.hasDestructiveAction = true
+        alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1b}"
+
+        let response = alert.runModal()
+        let mode: RemovalMode
+        if response == .alertFirstButtonReturn, finalCount < items.count {
+            mode = .trash
+        } else if response == (finalCount < items.count ? .alertSecondButtonReturn : .alertFirstButtonReturn) {
+            mode = .permanent
+        } else {
+            return nil
+        }
+        return await Cleaner.clean(items, mode: mode, log: RemovalLog.defaultURL)
     }
 }
