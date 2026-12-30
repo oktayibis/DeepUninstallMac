@@ -16,7 +16,7 @@
 
 ## App Management
 
-Proje: `deep-uninstall`, adres ve anahtar `Bundle/Info.plist` içinde (`AppManagementURL`, `AppManagementKey`). Sunucu yalnızca telefon platformlarını tanıdığı için Mac indirmesi oradaki **App Store** hattıdır. Bağlantısı: `https://github.com/oktayibis/DeepUninstallMac/releases/latest`
+Proje: `deepuninstall-clean`, adres ve anahtar `Bundle/Info.plist` içinde (`AppManagementURL`, `AppManagementKey`). Sunucu yalnızca telefon platformlarını tanıdığı için Mac indirmesi oradaki **App Store** hattıdır. Bağlantısı: `https://github.com/oktayibis/DeepUninstallMac/releases/latest`
 
 Sunucuda olmayan özellikler açıktır. Birini kapatmak için aynı anahtarı Features sayfasına ekle ve kapat:
 

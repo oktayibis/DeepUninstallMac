@@ -27,9 +27,9 @@
 	<string>1</string>
 	<!-- App Management: updates, switched features and feedback. The key is not a secret; without it all of that is off. -->
 	<key>AppManagementURL</key>
-	<string>https://contact.okib.cloud/api/v1/projects/deep-uninstall</string>
+	<string>https://contact.okib.cloud/api/v1/projects/deepuninstall-clean</string>
 	<key>AppManagementKey</key>
-	<string></string>
+	<string>pk_Rq9v92aJkV7YimMN1UgY1y-R</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSApplicationCategoryType</key>
